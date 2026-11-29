@@ -5,13 +5,22 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
+)
+
+/*
+Logging is indirected so tests (and the CLI, which has no Wails runtime
+context) can capture output: the wails runtime logger exits the process when
+it is handed a context it does not own.
+*/
+var (
+	exportLogf   = func(ctx context.Context, format string, args ...any) { runtime.LogInfof(ctx, format, args...) }
+	exportDebugf = func(ctx context.Context, format string, args ...any) { runtime.LogDebugf(ctx, format, args...) }
 )
 
 type RmExportOptions struct {
@@ -28,23 +37,13 @@ type RmExport struct {
 	items       []DocInfo
 	export_from int // index of the first item to be exported
 
-	tablet_addr        string
+	tablet             *Tablet
 	wrappingFolderName string
-	client             http.Client
 	ctx                context.Context
 	paths              Paths
 }
 
-func InitExport(ctx context.Context, options RmExportOptions, items []DocInfo, tablet_addr string) RmExport {
-	client := http.Client{
-		Transport: &http.Transport{
-			Dial: (&net.Dialer{
-				Timeout: 5 * time.Second,
-			}).Dial,
-		},
-		Timeout: time.Duration(options.TimeoutSeconds) * time.Second,
-	}
-
+func InitExport(ctx context.Context, options RmExportOptions, items []DocInfo, tablet *Tablet) RmExport {
 	t := time.Now().Format(time.DateTime)
 	folderName := "rM Export (" + t + ")"
 
@@ -52,9 +51,8 @@ func InitExport(ctx context.Context, options RmExportOptions, items []DocInfo, t
 		Options:            options,
 		items:              items,
 		export_from:        0,
-		tablet_addr:        tablet_addr,
+		tablet:             tablet,
 		wrappingFolderName: folderName,
-		client:             client,
 		ctx:                ctx,
 		paths:              initPaths(),
 	}
@@ -80,8 +78,8 @@ func (r *RmExport) Export(started, finished func(item DocInfo), failed func(item
 		formats = append(formats, "pdf")
 	}
 
-	runtime.LogInfof(r.ctx, "[%v] Export formats: %v", time.Now().UTC(), formats)
-	runtime.LogInfof(r.ctx, "[%v] In export location, using a wrapper folder with a name: %v", time.Now().UTC(), r.wrappingFolderName)
+	exportLogf(r.ctx, "[%v] Export formats: %v", time.Now().UTC(), formats)
+	exportLogf(r.ctx, "[%v] In export location, using a wrapper folder with a name: %v", time.Now().UTC(), r.wrappingFolderName)
 
 	for i := r.export_from; i < len(r.items); i++ {
 		item := r.items[i]
@@ -101,11 +99,11 @@ func (r *RmExport) Export(started, finished func(item DocInfo), failed func(item
 }
 
 func (r *RmExport) lookupDir(id DocId) error {
-	runtime.LogInfof(r.ctx, "[%v] looking up dir, id=%v", time.Now().UTC(), id)
+	exportLogf(r.ctx, "[%v] looking up dir, id=%v", time.Now().UTC(), id)
 
-	url := "http://" + r.tablet_addr + "/documents/" + id
+	url := r.tablet.BaseURL() + "/documents/" + id
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, &bytes.Buffer{})
@@ -115,12 +113,13 @@ func (r *RmExport) lookupDir(id DocId) error {
 
 	req.Header.Set("Accept", "*/*")
 	req.Header.Set("Connection", "keep-alive")
-	req.Header.Set("User-Agent", "Mozilla/5.0 (U; Linux x86_64; en-US) Gecko/20100101 Firefox/133.0")
-	_, err = r.client.Do(req)
+	req.Header.Set("User-Agent", userAgent)
+	resp, err := r.tablet.HTTP(30 * time.Second).Do(req)
 
 	if err != nil {
 		return err
 	}
+	defer resp.Body.Close()
 
 	return nil
 }
@@ -145,7 +144,7 @@ func (r *RmExport) download(item DocInfo, format string) error {
 	if item.IsFolder {
 		return nil
 	}
-	runtime.LogInfof(r.ctx, "[%v] downloading an item, id=%v", time.Now().UTC(), item.Id)
+	exportLogf(r.ctx, "[%v] downloading an item, id=%v", time.Now().UTC(), item.Id)
 
 	out, err := r.createFile(r.wrappingFolderName, item, format)
 	if err != nil {
@@ -153,7 +152,7 @@ func (r *RmExport) download(item DocInfo, format string) error {
 	}
 	defer out.Close()
 
-	url := "http://" + r.tablet_addr + "/download/" + item.Id + "/" + format
+	url := r.tablet.BaseURL() + "/download/" + item.Id + "/" + format
 
 	req, err := http.NewRequest(http.MethodGet, url, &bytes.Buffer{})
 	if err != nil {
@@ -162,8 +161,13 @@ func (r *RmExport) download(item DocInfo, format string) error {
 
 	req.Header.Set("Accept", "*/*")
 	req.Header.Set("Connection", "keep-alive")
-	req.Header.Set("User-Agent", "Mozilla/5.0 (U; Linux x86_64; en-US) Gecko/20100101 Firefox/133.0")
-	resp, err := r.client.Do(req)
+	req.Header.Set("User-Agent", userAgent)
+
+	timeout := time.Duration(r.Options.TimeoutSeconds) * time.Second
+	if timeout <= 0 {
+		timeout = 300 * time.Second
+	}
+	resp, err := r.tablet.HTTP(timeout).Do(req)
 
 	if err != nil {
 		return err
@@ -194,7 +198,7 @@ func (r *RmExport) createFile(folderName string, item DocInfo, format string) (*
 		return nil, fmt.Errorf("failed to find a path, id=%v, (%v)", item.Id, err.Error())
 	}
 
-	runtime.LogDebugf(r.ctx, "[%v] exporting to path %v, id=%v", time.Now().UTC(), path, item.Id)
+	exportDebugf(r.ctx, "[%v] exporting to path %v, id=%v", time.Now().UTC(), path, item.Id)
 
 	path = filepath.FromSlash(path)
 	dir, _ := filepath.Split(path)
@@ -211,4 +215,20 @@ func (r *RmExport) createFile(folderName string, item DocInfo, format string) (*
 		return nil, err
 	}
 	return out, nil
+}
+
+// SetExportLogger replaces the export logger. Passing nil restores the
+// Wails-backed default. Used by the CLI and by tests, which have no Wails
+// runtime context.
+func SetExportLogger(infof, debugf func(ctx context.Context, format string, args ...any)) {
+	if infof == nil {
+		exportLogf = func(ctx context.Context, format string, args ...any) { runtime.LogInfof(ctx, format, args...) }
+	} else {
+		exportLogf = infof
+	}
+	if debugf == nil {
+		exportDebugf = func(ctx context.Context, format string, args ...any) { runtime.LogDebugf(ctx, format, args...) }
+	} else {
+		exportDebugf = debugf
+	}
 }

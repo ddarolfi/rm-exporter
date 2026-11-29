@@ -7,6 +7,7 @@ toolchain go1.24.10
 require (
 	github.com/google/go-cmp v0.6.0
 	github.com/wailsapp/wails/v2 v2.11.0
+	golang.org/x/crypto v0.38.0
 )
 
 require (
@@ -33,7 +34,6 @@ require (
 	github.com/valyala/fasttemplate v1.2.2 // indirect
 	github.com/wailsapp/go-webview2 v1.0.23 // indirect
 	github.com/wailsapp/mimetype v1.4.1 // indirect
-	golang.org/x/crypto v0.38.0 // indirect
 	golang.org/x/net v0.40.0 // indirect
 	golang.org/x/sys v0.33.0 // indirect
 	golang.org/x/text v0.25.0 // indirect

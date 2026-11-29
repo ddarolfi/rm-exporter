@@ -65,22 +65,20 @@ func parseDocsResponse(bytes []byte) ([]DocInfo, error) {
 	return result, nil
 }
 
-func readDocs(tablet_addr string) ([]DocInfo, error) {
-	if !IsIpValid(tablet_addr) {
-		return nil, fmt.Errorf("readDocs error: the IP address is invalid")
+func readDocs(tablet *Tablet) ([]DocInfo, error) {
+	if tablet == nil {
+		return nil, fmt.Errorf("readDocs error: not connected to the tablet")
 	}
 
 	directories := []string{""}
 	result := []DocInfo{}
-	client := http.Client{
-		Timeout: 5 * time.Second,
-	}
+	client := tablet.HTTP(30 * time.Second)
 
 	for len(directories) > 0 {
 		id := directories[0]
 		directories = directories[1:]
 
-		url := "http://" + tablet_addr + "/documents/" + id
+		url := tablet.BaseURL() + "/documents/" + id
 
 		req, err := http.NewRequest(http.MethodPost, url, &bytes.Buffer{})
 		if err != nil {
@@ -88,7 +86,7 @@ func readDocs(tablet_addr string) ([]DocInfo, error) {
 		}
 		req.Header.Set("Accept", "*/*")
 		req.Header.Set("Connection", "keep-alive")
-		req.Header.Set("User-Agent", "Mozilla/5.0 (U; Linux x86_64; en-US) Gecko/20100101 Firefox/133.0")
+		req.Header.Set("User-Agent", userAgent)
 
 		resp, err := client.Do(req)
 		if err != nil {
@@ -96,8 +94,13 @@ func readDocs(tablet_addr string) ([]DocInfo, error) {
 		}
 
 		respBytes, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
 		if err != nil {
 			return nil, err
+		}
+
+		if resp.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("tablet returned HTTP code %d for /documents/%s", resp.StatusCode, id)
 		}
 
 		elements, err := parseDocsResponse(respBytes)
@@ -130,11 +133,11 @@ type RmReader struct {
 Reads all the items the rM tablet and stores them.
 Past items are cleared in case read() was called previously.
 */
-func (r *RmReader) Read(tablet_addr string) error {
+func (r *RmReader) Read(tablet *Tablet) error {
 	r.children = make(map[DocId][]DocInfo)
 	r.docById = make(map[DocId]DocInfo)
 
-	docs, err := readDocs(tablet_addr)
+	docs, err := readDocs(tablet)
 	if err != nil {
 		return err
 	}

@@ -1,5 +1,7 @@
 build
 node_modules
 frontend/dist
-frontend/wailsjs/
 frontend/package.json.md5
+
+# frontend/wailsjs/ is committed on purpose: it lets `wails build -skipbindings`
+# work when the installed Wails CLI cannot generate bindings (see README).

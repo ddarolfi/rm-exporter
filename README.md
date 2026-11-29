@@ -101,3 +101,22 @@ go test ./backend/
 
 The SSH tests run a real SSH server and a stand-in export API in-process, so they exercise the
 transport (auth, host keys, channel forwarding, listing, downloads) without a tablet.
+
+### Troubleshooting: `internal error: package "net" without types was imported from ...`
+
+The error comes from the Wails CLI's binding generator, not from this app. The generator ships a
+`golang.org/x/tools` that can be too old for the Go toolchain on your machine, and it then fails to
+load type information for any dependency.
+
+1. Upgrade the CLI and make sure it is first in `PATH`:
+   `go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.1` (or later), then
+   `type -a wails && wails version`.
+2. If it persists, skip the generator — `frontend/wailsjs/` is committed in this fork for exactly
+   that reason:
+
+   ```bash
+   wails build -clean -skipbindings
+   ```
+
+   Those bindings only change when the Go methods exposed to the UI change; regenerate them later
+   with a working CLI (`wails generate module`).
